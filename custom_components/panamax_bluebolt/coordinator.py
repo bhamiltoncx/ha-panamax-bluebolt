@@ -1,7 +1,6 @@
 """DataUpdateCoordinator for the Panamax integration — push mode via !SET_FEEDBACK ON."""
 from __future__ import annotations
 import asyncio
-import contextlib
 import logging
 
 from homeassistant.config_entries import ConfigEntry
@@ -48,24 +47,20 @@ class PanamaxCoordinator(DataUpdateCoordinator[PanamaxState]):
         )
         self._log = _DeviceLog(_LOGGER, {"device": f"{host}:{port}"})
 
-    async def _async_setup(self) -> None:
-        """Called once during setup by async_config_entry_first_refresh to set up the connection."""
-        try:
-            await self._conn.connect()
-        except PanamaxConnectionError as exc:
-            raise UpdateFailed(str(exc)) from exc
+    async def _establish_connection(self) -> PanamaxState:
+        """Connect, fetch initial state, and enable push feedback."""
+        await self._conn.connect()
+        state = await self._conn.get_initial_state()
+        self._log.debug("Got initial state: %s", state)
+        await self._conn.send_command('!SET_FEEDBACK ON')
+        return state
 
     async def _async_update_data(self) -> PanamaxState:
-        """Called once by async_config_entry_first_refresh to establish the connection.
-
-        HA may retry this after UpdateFailed; guard against spawning a second
-        listener task on top of a still-running one.
-        """
-        state = await self._conn.get_initial_state()
-        self._log.debug(f"Got initial state: {state}")
-        # Tell the device to push delta updates directly to the socket.
-        await self.send_command('!SET_FEEDBACK ON')
-        return state
+        """Called once by async_config_entry_first_refresh to establish the connection."""
+        try:
+            return await self._establish_connection()
+        except PanamaxConnectionError as exc:
+            raise UpdateFailed(str(exc)) from exc
 
     def configure_tasks(self, entry: ConfigEntry) -> None:
         entry.async_create_background_task(
@@ -98,8 +93,7 @@ class PanamaxCoordinator(DataUpdateCoordinator[PanamaxState]):
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, _RECONNECT_MAX)
                 try:
-                    await self._conn.connect()
-                    new_state = await self._conn.get_initial_state()
+                    new_state = await self._establish_connection()
                     self.async_set_updated_data(new_state)
                     backoff = _RECONNECT_INITIAL
                     self._log.info("Panamax feedback connection re-established")
