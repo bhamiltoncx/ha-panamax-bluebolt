@@ -19,7 +19,7 @@ NUM_OUTLETS: Final = 8
 class PanamaxState:
     outlets: dict[int, bool]
     voltage: int
-    current: int
+    current: float  # amps
     power_ok: bool
     breaker_ok: bool
     wire_fault_ok: bool
@@ -54,6 +54,15 @@ def parse_int_value(raw: str, key: str) -> int:
             except (ValueError, IndexError):
                 pass
     return 0
+
+
+def parse_current(raw: str) -> float:
+    """Parse '$CURRENT = 23\r\n' → 2.3. The device reports tenths of an amp."""
+    return _tenths_to_amps(parse_int_value(raw, "CURRENT"))
+
+
+def _tenths_to_amps(tenths: int) -> float:
+    return tenths / 10
 
 
 def parse_fault_status(raw: str) -> dict[str, bool]:
@@ -126,7 +135,7 @@ def parse_feedback_dump(lines: list[str]) -> PanamaxState:
     return PanamaxState(
         outlets=parse_outlet_status(raw),
         voltage=parse_int_value(raw, "VOLTAGE"),
-        current=parse_int_value(raw, "CURRENT"),
+        current=parse_current(raw),
         reboot_delays=parse_reboot_delays(config),
         **parse_fault_status(raw),
     )
@@ -169,7 +178,7 @@ def apply_feedback_line(state: PanamaxState, line: str) -> PanamaxState | None:
 
     if key_upper == "CURRENT":
         try:
-            return _dc_replace(state, current=int(value))
+            return _dc_replace(state, current=_tenths_to_amps(int(value)))
         except ValueError:
             return None
 

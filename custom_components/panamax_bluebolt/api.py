@@ -6,6 +6,7 @@ from .const import (
     FEEDBACK_INIT_TIMEOUT,
     TELNET_READ_TIMEOUT,
     PanamaxState,
+    parse_current,
     parse_fault_status,
     parse_feedback_dump,
     parse_int_value,
@@ -79,10 +80,10 @@ class PanamaxClient:
         raw = await _send_command(self._host, self._port, "?VOLTAGE")
         return parse_int_value(raw, "VOLTAGE")
 
-    async def get_current(self) -> int:
+    async def get_current(self) -> float:
         """Return total current draw in amps."""
         raw = await _send_command(self._host, self._port, "?CURRENT")
-        return parse_int_value(raw, "CURRENT")
+        return parse_current(raw)
 
     async def get_fault_status(self) -> dict[str, bool]:
         """Return {field: is_ok} for all five fault indicators."""

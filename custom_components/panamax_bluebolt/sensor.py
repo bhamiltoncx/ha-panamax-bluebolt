@@ -58,6 +58,7 @@ class PanamaxCurrentSensor(CoordinatorEntity[PanamaxCoordinator], SensorEntity):
     _attr_device_class = SensorDeviceClass.CURRENT
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_native_unit_of_measurement = UnitOfElectricCurrent.AMPERE
+    _attr_suggested_display_precision = 1
 
     def __init__(self, coordinator: PanamaxCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)
@@ -65,7 +66,7 @@ class PanamaxCurrentSensor(CoordinatorEntity[PanamaxCoordinator], SensorEntity):
         self._attr_device_info = panamax_device_info(entry)
 
     @property
-    def native_value(self) -> int:
+    def native_value(self) -> float:
         return self.coordinator.data.current
 
 
@@ -84,5 +85,5 @@ class PanamaxApparentPowerSensor(CoordinatorEntity[PanamaxCoordinator], SensorEn
         self._attr_device_info = panamax_device_info(entry)
 
     @property
-    def native_value(self) -> int:
-        return self.coordinator.data.voltage * self.coordinator.data.current
+    def native_value(self) -> float:
+        return round(self.coordinator.data.voltage * self.coordinator.data.current, 1)

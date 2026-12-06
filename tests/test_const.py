@@ -79,6 +79,19 @@ class TestParseIntValue:
         assert result == 0
 
 
+class TestParseCurrent:
+    """?CURRENT reports tenths of an amp: '$CURRENT = 33' is 3.3 A (manual §4.6.2)."""
+
+    def test_tenths_of_an_amp(self) -> None:
+        assert _const.parse_current("$CURRENT = 23\r\n") == 2.3  # type: ignore[attr-defined]
+
+    def test_whole_amps(self) -> None:
+        assert _const.parse_current("$CURRENT = 120\r\n") == 12.0  # type: ignore[attr-defined]
+
+    def test_missing_key_returns_zero(self) -> None:
+        assert _const.parse_current("$VOLTAGE = 124\r\n") == 0.0  # type: ignore[attr-defined]
+
+
 class TestParseFaultStatus:
     def test_all_ok(self) -> None:
         result = _const.parse_fault_status(FAULTSTAT_OK)  # type: ignore[attr-defined]
@@ -161,7 +174,7 @@ class TestParseFeedbackDump:
     def test_power_sensors(self) -> None:
         state = _const.parse_feedback_dump(FEEDBACK_DUMP_LINES)  # type: ignore[attr-defined]
         assert state.voltage == 120
-        assert state.current == 18
+        assert state.current == 1.8
 
     def test_fault_status(self) -> None:
         state = _const.parse_feedback_dump(FEEDBACK_DUMP_LINES)  # type: ignore[attr-defined]
@@ -208,7 +221,13 @@ class TestApplyFeedbackLine:
         state = self._base_state()
         new_state = _const.apply_feedback_line(state, "$CURRENT = 20")  # type: ignore[attr-defined]
         assert new_state is not None
-        assert new_state.current == 20
+        assert new_state.current == 2.0
+
+    def test_current_update_tenths(self) -> None:
+        state = self._base_state()
+        new_state = _const.apply_feedback_line(state, "$CURRENT = 23")  # type: ignore[attr-defined]
+        assert new_state is not None
+        assert new_state.current == 2.3
 
     def test_power_fault(self) -> None:
         state = self._base_state()

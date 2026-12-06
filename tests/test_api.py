@@ -65,7 +65,7 @@ async def test_get_voltage(client: object) -> None:
 
 async def test_get_current(client: object) -> None:
     result = await client.get_current()  # type: ignore[union-attr]
-    assert isinstance(result, int)
+    assert isinstance(result, float)
     assert result >= 0
 
 
