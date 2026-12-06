@@ -1,0 +1,27 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements_test.txt
+      - run: pip install -r requirements_test.txt
+      - run: ruff check custom_components tests tests_live
+      - run: ruff format --check custom_components tests tests_live
+      - run: mypy custom_components
+      # The DHCP discovery tests run a fake PDU on Telnet's port 23.
+      - run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
+      - run: pytest
