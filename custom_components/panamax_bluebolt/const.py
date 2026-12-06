@@ -14,6 +14,15 @@ TELNET_READ_TIMEOUT: Final = 2.0
 FEEDBACK_INIT_TIMEOUT: Final = 60.0
 NUM_OUTLETS: Final = 8
 
+# The device measures only voltage and current; it has no power-factor sensor.
+# Its BlueBOLT network card's web UI (http://<host>/m43.status.xml, behind HTTP
+# Basic auth) shows a "wattage" that is always volts x amps x 0.65: two units
+# under different loads both reported <pwrfact>0.65</pwrfact>, and every
+# <wattage> matched <pwrva> x 0.65 exactly (e.g. 120 V x 2.20 A = 264.0 VA,
+# reported as 171.60 W). We use the same constant so Home Assistant agrees with
+# the device, but the true power factor of the connected load is unknown.
+ASSUMED_POWER_FACTOR: Final = 0.65
+
 
 @dataclass
 class PanamaxState:
@@ -63,6 +72,11 @@ def parse_current(raw: str) -> float:
 
 def _tenths_to_amps(tenths: int) -> float:
     return tenths / 10
+
+
+def estimate_power_watts(voltage: int, current: float) -> float:
+    """Estimate real power the way the BlueBOLT web UI does (see ASSUMED_POWER_FACTOR)."""
+    return round(voltage * current * ASSUMED_POWER_FACTOR, 1)
 
 
 def parse_fault_status(raw: str) -> dict[str, bool]:

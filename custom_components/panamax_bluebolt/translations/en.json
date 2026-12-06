@@ -29,7 +29,8 @@
     "sensor": {
       "voltage": { "name": "Voltage" },
       "current": { "name": "Current" },
-      "apparent_power": { "name": "Apparent Power" }
+      "apparent_power": { "name": "Apparent Power" },
+      "estimated_power": { "name": "Power (estimated)" }
     },
     "button": {
       "all_on": { "name": "All Outlets On" },

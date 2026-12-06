@@ -251,3 +251,18 @@ class TestApplyFeedbackLine:
         state = self._base_state()
         _const.apply_feedback_line(state, "$OUTLET1 = OFF")  # type: ignore[attr-defined]
         assert state.outlets[1] is True  # type: ignore[union-attr]
+
+
+class TestEstimatePowerWatts:
+    """Matches the <wattage> the BlueBOLT card's m43.status.xml reported on Dec 6 2026."""
+
+    def test_matches_device_reading(self) -> None:
+        # .50: <voltage>120.00</voltage><amperage>2.20</amperage><wattage>171.60</wattage>
+        assert _const.estimate_power_watts(120, 2.2) == 171.6  # type: ignore[attr-defined]
+
+    def test_matches_second_device_reading(self) -> None:
+        # .52: <voltage>124.00</voltage><amperage>1.20</amperage><wattage>96.72</wattage>
+        assert _const.estimate_power_watts(124, 1.2) == 96.7  # type: ignore[attr-defined]
+
+    def test_zero_current(self) -> None:
+        assert _const.estimate_power_watts(120, 0.0) == 0.0  # type: ignore[attr-defined]
