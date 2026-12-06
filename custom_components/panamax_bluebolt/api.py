@@ -1,202 +1,211 @@
-"""Stateless async telnet client for Panamax BlueBOLT PDUs."""
+"""Async Telnet client for Panamax BlueBOLT PDUs."""
+
 from __future__ import annotations
+
 import asyncio
+from collections.abc import Callable
+import contextlib
 import logging
+import time
+from types import TracebackType
+from typing import Self
+
 from .const import (
-    FEEDBACK_INIT_TIMEOUT,
-    TELNET_READ_TIMEOUT,
+    COMMAND_INTERVAL,
+    CONFIG_QUIET_TIME,
+    CONNECT_TIMEOUT,
+    FAULT_KEYS,
+    NUM_OUTLETS,
+    REPLY_TIMEOUT,
+    PanamaxIdentity,
     PanamaxState,
-    parse_current,
-    parse_fault_status,
-    parse_feedback_dump,
-    parse_int_value,
-    parse_list_config,
-    parse_outlet_status,
+    outlet_number,
+    parse_identity,
+    parse_state,
+    split_line,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
 
-class _DeviceLog(logging.LoggerAdapter):
-    """Logger adapter that prepends [host:port] to every message."""
-
-    def process(self, msg: str, kwargs: object) -> tuple[str, object]:
-        return f"[{self.extra['device']}] {msg}", kwargs
-
-
 class PanamaxConnectionError(Exception):
-    """Raised when unable to connect to or communicate with the device."""
+    """The device could not be reached, or stopped answering."""
 
 
-async def _send_command(host: str, port: int, command: str, lines_expected: int = 1) -> str:
-    """Open a connection, send one command, read response, close."""
-    result_lines = []
-    try:
-        async with asyncio.timeout(TELNET_READ_TIMEOUT):
-            reader, writer = await asyncio.open_connection(host, port)
-            result_lines = []
-            try:
-                writer.write((command + "\r\n").encode())
-                await writer.drain()
-                line_num = 0
-                while lines_expected < 0 or line_num < lines_expected:
-                    data = await reader.readuntil(b'\r\n')
-                    result_lines.append(data.decode(errors="replace"))
-                    line_num += 1
-            finally:
-                writer.close()
-                await writer.wait_closed()
-    except TimeoutError as exc:
-        if lines_expected >= 0:
-            raise PanamaxConnectionError(
-                f"Cannot connect to {host}:{port}: {exc}"
-            ) from exc
-    except OSError as exc:
-        raise PanamaxConnectionError(
-            f"Cannot connect to {host}:{port}: {exc}"
-        ) from exc
-    return ''.join(result_lines)
+class PanamaxTimeoutError(PanamaxConnectionError):
+    """The PDU sent nothing for the whole wait; the session may still be fine."""
 
 
-
-class PanamaxClient:
-    """Stateless async telnet client — one method per device command."""
-
-    def __init__(self, host: str, port: int) -> None:
-        self._host = host
-        self._port = port
-
-    async def get_id(self) -> str:
-        """Return the raw ?ID response (model and firmware lines)."""
-        return await _send_command(self._host, self._port, "?ID", lines_expected=3)
-
-    async def get_outlet_status(self) -> dict[int, bool]:
-        """Return {outlet_number: is_on} for all 8 outlets."""
-        raw = await _send_command(self._host, self._port, "?OUTLETSTAT", lines_expected=8)
-        return parse_outlet_status(raw)
-
-    async def get_voltage(self) -> int:
-        """Return AC voltage in volts."""
-        raw = await _send_command(self._host, self._port, "?VOLTAGE")
-        return parse_int_value(raw, "VOLTAGE")
-
-    async def get_current(self) -> float:
-        """Return total current draw in amps."""
-        raw = await _send_command(self._host, self._port, "?CURRENT")
-        return parse_current(raw)
-
-    async def get_fault_status(self) -> dict[str, bool]:
-        """Return {field: is_ok} for all five fault indicators."""
-        raw = await _send_command(self._host, self._port, "?FAULTSTAT")
-        return parse_fault_status(raw)
-
-    async def get_config(self) -> dict[str, str]:
-        """Return configuration dictionary (from ?LIST_CONFIG)."""
-        raw = await _send_command(self._host, self._port, "?LIST_CONFIG", lines_expected=-1)
-        return parse_list_config(raw)
-
-    async def switch_outlet(self, outlet: int, on: bool) -> None:
-        """Turn a single outlet on or off."""
-        state = "ON" if on else "OFF"
-        await _send_command(self._host, self._port, f"!SWITCH {outlet} {state}")
-
-    async def all_on(self) -> None:
-        """Turn all outlets on simultaneously."""
-        await _send_command(self._host, self._port, "!ALL_ON")
-
-    async def all_off(self) -> None:
-        """Turn all outlets off simultaneously."""
-        await _send_command(self._host, self._port, "!ALL_OFF")
-
-    async def cycle_outlet(self, outlet: int, delay: int) -> None:
-        """Power-cycle one outlet with the given off-duration in seconds."""
-        await _send_command(self._host, self._port, f"#CYCLE {outlet}:{delay}")
+class PanamaxNotSupportedError(Exception):
+    """The device answered ?ID, but not as a Panamax PDU."""
 
 
-class FeedbackConnection:
-    """Persistent TCP connection using !SET_FEEDBACK ON for push state updates."""
+class PanamaxConnection:
+    """One Telnet session to a PDU.
+
+    Use it as an async context manager for a short exchange. A long-lived
+    owner (the coordinator) calls connect() and close() itself and must close
+    it on shutdown.
+
+    Sends are serialized and spaced COMMAND_INTERVAL apart, because the device
+    drops commands that arrive faster. Only one task may read at a time.
+    """
 
     def __init__(self, host: str, port: int) -> None:
         self._host = host
         self._port = port
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
-        self._log = _DeviceLog(_LOGGER, {"device": f"{host}:{port}"})
+        self._send_lock = asyncio.Lock()
+        self._next_send = 0.0
+        # The raw reply to each query since connecting, for diagnostics.
+        self.replies: dict[str, list[str]] = {}
+
+    @property
+    def address(self) -> str:
+        return f"{self._host}:{self._port}"
 
     @property
     def is_connected(self) -> bool:
         return self._writer is not None and not self._writer.is_closing()
 
     async def connect(self) -> None:
-        """Open TCP connection to the device"""
-        self._log.debug("Connecting")
-        reader: asyncio.StreamReader | None = None
-        writer: asyncio.StreamWriter | None = None
+        """Open the Telnet session."""
         try:
-            async with asyncio.timeout(FEEDBACK_INIT_TIMEOUT):
-                reader, writer = await asyncio.open_connection(self._host, self._port)
+            async with asyncio.timeout(CONNECT_TIMEOUT):
+                self._reader, self._writer = await asyncio.open_connection(self._host, self._port)
         except (OSError, TimeoutError) as exc:
-            self._log.debug("Connection failed: %s", exc)
-            if writer is not None:
-                try:
-                    writer.close()
-                except OSError:
-                    pass
-            raise PanamaxConnectionError(
-                f"Cannot connect to {self._host}:{self._port}: {exc}"
-            ) from exc
+            raise PanamaxConnectionError(f"Cannot connect to {self.address}: {exc!r}") from exc
+        self._next_send = time.monotonic()
+        self.replies = {}
+        _LOGGER.debug("[%s] Connected", self.address)
 
-        self._log.debug("Connected")
-        self._reader = reader
-        self._writer = writer
+    async def __aenter__(self) -> Self:
+        await self.connect()
+        return self
 
-    async def get_initial_state(self) -> PanamaxState:
-        """Read the initial state from the connection."""
-        lines = []
-        await self.send_command('?OUTLETSTAT')
-        for i in range(8):
-            lines.append(await self.read_line())
-        await self.send_command('?VOLTAGE')
-        lines.append(await self.read_line())
-        await self.send_command('?CURRENT')
-        lines.append(await self.read_line())
-        await self.send_command('?FAULTSTAT')
-        for i in range(5):
-            lines.append(await self.read_line())
-        self._log.debug(f"Initial state lines: {lines}")
-        return parse_feedback_dump(lines)
-
-    async def read_line(self) -> str:
-        """Read one push notification line from the open stream."""
-        if self._reader is None:
-            raise PanamaxConnectionError("Not connected")
-        raw_line = await self._reader.readuntil(b"\r\n")
-        line = raw_line.decode(errors="replace").strip()
-        self._log.debug("Read line: %r", line)
-        return line
-
-    async def send_command(self, command: str) -> None:
-        """Write a command to the open connection. Does not read a response."""
-        if self._writer is None or self._writer.is_closing():
-            raise PanamaxConnectionError("Not connected")
-        self._log.debug("Sending command: %r", command)
-        self._writer.write((command + "\r\n").encode())
-        await self._writer.drain()
-
-    async def __aenter__(self) -> PanamaxState:
-        return await self.connect()
-
-    async def __aexit__(self, *args: object) -> None:
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
         await self.close()
 
     async def close(self) -> None:
-        """Close the connection cleanly."""
-        if self._writer is not None:
+        """Close the session. Safe to call when already closed."""
+        writer = self._writer
+        self._reader = None
+        self._writer = None
+        if writer is None:
+            return
+        writer.close()
+        with contextlib.suppress(OSError):
+            await writer.wait_closed()
+
+    async def send(self, command: str) -> None:
+        """Send one command without waiting for a reply."""
+        async with self._send_lock:
+            delay = self._next_send - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            writer = self._writer
+            if writer is None or writer.is_closing():
+                raise PanamaxConnectionError(f"Not connected to {self.address}")
+            _LOGGER.debug("[%s] Sending %r", self.address, command)
             try:
-                self._writer.close()
-                await self._writer.wait_closed()
-            except OSError:
-                pass
+                writer.write(f"{command}\r\n".encode())
+                await writer.drain()
+            except OSError as exc:
+                raise PanamaxConnectionError(f"Lost connection to {self.address}: {exc!r}") from exc
             finally:
-                self._writer = None
-                self._reader = None
+                self._next_send = time.monotonic() + COMMAND_INTERVAL
+
+    async def read_line(self, timeout: float) -> str:
+        """Return the next line, without its '\\r\\n'."""
+        reader = self._reader
+        if reader is None:
+            raise PanamaxConnectionError(f"Not connected to {self.address}")
+        try:
+            async with asyncio.timeout(timeout):
+                raw = await reader.readuntil(b"\r\n")
+        except TimeoutError as exc:
+            raise PanamaxTimeoutError(f"No data from {self.address} for {timeout:.0f} s") from exc
+        except (OSError, asyncio.IncompleteReadError) as exc:
+            raise PanamaxConnectionError(f"Lost connection to {self.address}: {exc!r}") from exc
+        line = raw.decode(errors="replace").strip()
+        _LOGGER.debug("[%s] Read %r", self.address, line)
+        return line
+
+    async def query(self, command: str, is_complete: Callable[[list[str]], bool]) -> list[str]:
+        """Send command and read lines until is_complete(lines) is true.
+
+        Push lines that arrive in the meantime are returned too.
+        """
+        await self.send(command)
+        lines: list[str] = []
+        deadline = time.monotonic() + REPLY_TIMEOUT
+        while not is_complete(lines):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise PanamaxConnectionError(
+                    f"Incomplete reply to {command} from {self.address}: {lines!r}"
+                )
+            lines.append(await self.read_line(remaining))
+        self.replies[command] = lines
+        return lines
+
+    async def read_config(self) -> list[str]:
+        """Return the reply to ?LIST_CONFIG, which ends when the PDU goes quiet."""
+        await self.send("?LIST_CONFIG")
+        lines: list[str] = []
+        deadline = time.monotonic() + REPLY_TIMEOUT
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                lines.append(await self.read_line(min(CONFIG_QUIET_TIME, remaining)))
+            except PanamaxTimeoutError:
+                break  # Quiet: the listing is complete.
+        self.replies["?LIST_CONFIG"] = lines
+        return lines
+
+    async def identify(self) -> PanamaxIdentity:
+        """Ask ?ID. Raises PanamaxNotSupportedError if the reply isn't a Panamax."""
+        lines = await self.query(
+            "?ID", lambda lines: any(line.upper().startswith("$FIRMWARE") for line in lines)
+        )
+        identity = parse_identity(lines)
+        if identity is None:
+            raise PanamaxNotSupportedError(f"{self.address} is not a Panamax PDU: {lines!r}")
+        return identity
+
+    async def read_state(self) -> PanamaxState:
+        """Query every value the integration tracks."""
+        lines: list[str] = []
+        lines += await self.query("?OUTLETSTAT", _has_all_outlets)
+        lines += await self.query("?VOLTAGE", _has_key("VOLTAGE"))
+        lines += await self.query("?CURRENT", _has_key("CURRENT"))
+        lines += await self.query("?FAULTSTAT", _has_all_faults)
+        return parse_state(lines)
+
+
+async def probe(host: str, port: int) -> PanamaxIdentity:
+    """Connect, identify the device and disconnect."""
+    async with PanamaxConnection(host, port) as connection:
+        return await connection.identify()
+
+
+def _keys(lines: list[str]) -> set[str]:
+    return {parts[0] for parts in map(split_line, lines) if parts is not None}
+
+
+def _has_key(key: str) -> Callable[[list[str]], bool]:
+    return lambda lines: key in _keys(lines)
+
+
+def _has_all_outlets(lines: list[str]) -> bool:
+    outlets = {outlet_number(key) for key in _keys(lines)}
+    return set(range(1, NUM_OUTLETS + 1)) <= outlets
+
+
+def _has_all_faults(lines: list[str]) -> bool:
+    return FAULT_KEYS.keys() <= _keys(lines)

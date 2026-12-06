@@ -1,41 +1,59 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
         "title": "Panamax BlueBOLT",
-        "description": "Enter the IP address or hostname of your Panamax BlueBOLT PDU.",
+        "description": "Enter the address of a Panamax PDU with a BlueBOLT network card.",
         "data": {
           "host": "Host",
           "port": "Port"
+        },
+        "data_description": {
+          "host": "IP address or hostname of the PDU.",
+          "port": "Telnet port. The PDU uses 23 unless it was changed."
         }
+      },
+      "discovery_confirm": {
+        "description": "Add {name} at {host}?"
       }
     },
     "error": {
-      "cannot_connect": "Cannot connect to device. Check host and port."
+      "cannot_connect": "Cannot connect. Check the host and port, and that Telnet is enabled on the PDU.",
+      "not_panamax": "The device answered, but it is not a Panamax PDU."
     },
     "abort": {
-      "already_configured": "This device is already configured.",
-      "cannot_connect": "Cannot connect to device at discovered address."
+      "already_configured": "This PDU is already configured.",
+      "cannot_connect": "Cannot connect to the discovered PDU.",
+      "not_panamax": "The discovered device is not a Panamax PDU."
     }
   },
   "entity": {
     "binary_sensor": {
       "power": { "name": "Power" },
       "breaker": { "name": "Breaker" },
-      "wire_fault": { "name": "Wire Fault" },
+      "wire_fault": { "name": "Wire fault" },
       "temperature": { "name": "Temperature" },
       "avm": { "name": "AVM" }
+    },
+    "button": {
+      "all_on": { "name": "All outlets on" },
+      "all_off": { "name": "All outlets off" },
+      "cycle_outlet": { "name": "Cycle outlet {outlet}" }
     },
     "sensor": {
       "voltage": { "name": "Voltage" },
       "current": { "name": "Current" },
-      "apparent_power": { "name": "Apparent Power" },
+      "apparent_power": { "name": "Apparent power" },
       "estimated_power": { "name": "Power (estimated)" }
     },
-    "button": {
-      "all_on": { "name": "All Outlets On" },
-      "all_off": { "name": "All Outlets Off" },
-      "cycle_outlet": { "name": "Cycle Outlet {outlet}" }
+    "switch": {
+      "outlet": { "name": "Outlet {outlet}" }
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "Could not send {command} to the PDU: {error}"
     }
   }
 }

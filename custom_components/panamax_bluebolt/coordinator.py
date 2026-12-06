@@ -1,128 +1,139 @@
-"""DataUpdateCoordinator for the Panamax integration — push mode via !SET_FEEDBACK ON."""
+"""Coordinator holding one persistent feedback session per PDU."""
+
 from __future__ import annotations
+
 import asyncio
+from datetime import datetime
 import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
-from .api import FeedbackConnection, PanamaxConnectionError
+from .api import PanamaxConnection, PanamaxConnectionError
 from .const import (
     CONF_HOST,
     CONF_PORT,
     DEFAULT_PORT,
     DOMAIN,
+    IDLE_TIMEOUT,
+    POLL_INTERVAL,
+    RECONNECT_INITIAL,
+    RECONNECT_MAX,
     PanamaxState,
     apply_feedback_line,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
-_RECONNECT_INITIAL = 5
-_RECONNECT_MAX = 300
-_POWER_POLL_INTERVAL = 240  # device closes idle connections after ~300s
-
-
-class _DeviceLog(logging.LoggerAdapter):
-    """Logger adapter that prepends [host:port] to every message."""
-
-    def process(self, msg: str, kwargs: object) -> tuple[str, object]:
-        return f"[{self.extra['device']}] {msg}", kwargs
+type PanamaxConfigEntry = ConfigEntry[PanamaxCoordinator]
 
 
 class PanamaxCoordinator(DataUpdateCoordinator[PanamaxState]):
-    """Manages a persistent !SET_FEEDBACK ON connection and dispatches push updates."""
+    """Keeps a Telnet session open with feedback on, so the PDU pushes changes.
 
-    def __init__(self, hass: HomeAssistant, host: str, port: int) -> None:
+    Outlet and fault changes are pushed. Voltage and current are not, so they
+    are polled every POLL_INTERVAL; their replies come back on the same session.
+    """
+
+    config_entry: PanamaxConfigEntry
+
+    def __init__(self, hass: HomeAssistant, entry: PanamaxConfigEntry) -> None:
+        host: str = entry.data[CONF_HOST]
+        port = int(entry.data.get(CONF_PORT, DEFAULT_PORT))
         super().__init__(
             hass,
             _LOGGER,
-            name=DOMAIN,
+            config_entry=entry,
+            name=f"{DOMAIN} {host}:{port}",
             update_interval=None,
         )
-        self._conn = FeedbackConnection(
-            host,
-            port,
-        )
-        self._log = _DeviceLog(_LOGGER, {"device": f"{host}:{port}"})
-
-    async def _establish_connection(self) -> PanamaxState:
-        """Connect, fetch initial state, and enable push feedback."""
-        await self._conn.connect()
-        state = await self._conn.get_initial_state()
-        self._log.debug("Got initial state: %s", state)
-        await self._conn.send_command('!SET_FEEDBACK ON')
-        return state
+        self._connection = PanamaxConnection(host, port)
+        # For diagnostics.
+        self.connected_since: datetime | None = None
+        self.reconnects = 0
 
     async def _async_update_data(self) -> PanamaxState:
-        """Called once by async_config_entry_first_refresh to establish the connection."""
+        """Open the session. Called only by the first refresh."""
         try:
-            return await self._establish_connection()
+            return await self._connect()
         except PanamaxConnectionError as exc:
+            await self._connection.close()
             raise UpdateFailed(str(exc)) from exc
 
-    def configure_tasks(self, entry: ConfigEntry) -> None:
-        entry.async_create_background_task(
-            self.hass,
-            self._run_listener(),
-            name=f"{DOMAIN}_listener",
+    async def _connect(self) -> PanamaxState:
+        await self._connection.close()
+        await self._connection.connect()
+        await self._connection.identify()
+        # Before read_state, so any push swallowed by the listing is superseded.
+        await self._connection.read_config()
+        state = await self._connection.read_state()
+        await self._connection.send("!SET_FEEDBACK ON")
+        self.connected_since = dt_util.utcnow()
+        return state
+
+    def start(self) -> None:
+        """Start the listener and poller; the entry cancels them on unload."""
+        self.config_entry.async_create_background_task(
+            self.hass, self._run_listener(), f"{self.name} listener"
         )
-        entry.async_create_background_task(
-            self.hass,
-            self._run_power_poller(),
-            name=f"{DOMAIN}_power_poller",
+        self.config_entry.async_create_background_task(
+            self.hass, self._run_poller(), f"{self.name} poller"
         )
 
     async def _run_listener(self) -> None:
-        """Background task: read push lines forever, reconnect on disconnect."""
-        backoff = _RECONNECT_INITIAL
+        """Apply each line the PDU sends; reconnect when the session dies."""
+        backoff = RECONNECT_INITIAL
         while True:
             try:
-                line = await self._conn.read_line()
-                backoff = _RECONNECT_INITIAL
-                new_state = apply_feedback_line(self.data, line)
-                self._log.debug(f"Got pushed line: {line} Old state: {self.data} New state: {new_state}")
-                if new_state is not None:
-                    self.async_set_updated_data(new_state)
-            except (OSError, asyncio.IncompleteReadError, PanamaxConnectionError) as exc:
-                self._log.warning(
-                    "Panamax feedback connection lost (%s). Reconnecting in %ds", exc, backoff
-                )
-                await self._conn.close()
+                line = await self._connection.read_line(IDLE_TIMEOUT)
+            except PanamaxConnectionError as exc:
+                # Marks every entity unavailable and logs once.
+                self.async_set_update_error(exc)
+                await self._connection.close()
                 await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, _RECONNECT_MAX)
                 try:
-                    new_state = await self._establish_connection()
-                    self.async_set_updated_data(new_state)
-                    backoff = _RECONNECT_INITIAL
-                    self._log.info("Panamax feedback connection re-established")
-                except (OSError, PanamaxConnectionError, TimeoutError) as reconnect_exc:
-                    self._log.error("Panamax reconnect failed: %s", reconnect_exc)
-            except asyncio.CancelledError:
-                return
+                    state = await self._connect()
+                except PanamaxConnectionError as reconnect_exc:
+                    _LOGGER.debug("Reconnect to %s failed: %s", self.name, reconnect_exc)
+                    backoff = min(backoff * 2, RECONNECT_MAX)
+                    continue
+                backoff = RECONNECT_INITIAL
+                self.reconnects += 1
+                _LOGGER.info("Reconnected to %s", self.name)
+                self.async_set_updated_data(state)
+                continue
+            new_state = apply_feedback_line(self.data, line)
+            if new_state is not None and new_state != self.data:
+                self.async_set_updated_data(new_state)
 
-    async def _run_power_poller(self) -> None:
-        """Background task: periodically poll voltage and current.
-
-        The device doesn't push these automatically; responses arrive as normal
-        feedback lines and are handled by _run_listener via apply_feedback_line.
-        Polling also serves as a keepalive — the device closes idle connections
-        after ~300s, so we poll every _POWER_POLL_INTERVAL seconds.
-        """
+    async def _run_poller(self) -> None:
         while True:
+            await asyncio.sleep(POLL_INTERVAL)
             try:
-                await asyncio.sleep(_POWER_POLL_INTERVAL)
-                await self._conn.send_command('?VOLTAGE')
-                await self._conn.send_command('?CURRENT')
+                await self._connection.send("?VOLTAGE")
+                await self._connection.send("?CURRENT")
             except PanamaxConnectionError:
-                pass  # _run_listener handles reconnect; poll again next interval
-            except asyncio.CancelledError:
-                return
+                pass  # The listener notices and reconnects.
 
-    async def send_command(self, command: str) -> None:
-        """Send a write command on the feedback connection."""
+    @property
+    def replies(self) -> dict[str, list[str]]:
+        """The PDU's raw reply to each query since the latest connect."""
+        return self._connection.replies
+
+    async def async_send_command(self, command: str) -> None:
+        """Send a control command; its effect comes back as a pushed line."""
         try:
-            await self._conn.send_command(command)
+            await self._connection.send(command)
         except PanamaxConnectionError as exc:
-            self._log.error("Cannot send command %r: %s", command, exc)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="command_failed",
+                translation_placeholders={"command": command, "error": str(exc)},
+            ) from exc
+
+    async def async_shutdown(self) -> None:
+        await super().async_shutdown()
+        await self._connection.close()

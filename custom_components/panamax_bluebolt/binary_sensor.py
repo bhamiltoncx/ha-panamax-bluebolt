@@ -1,69 +1,70 @@
 """Binary sensor platform for Panamax fault indicators."""
+
 from __future__ import annotations
+
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
+    BinarySensorEntityDescription,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import PanamaxState
-from .coordinator import PanamaxCoordinator
-from .helpers import panamax_device_info
+from .coordinator import PanamaxConfigEntry, PanamaxCoordinator
+from .helpers import PanamaxEntity
+
+PARALLEL_UPDATES = 0
 
 
-@dataclass(frozen=True)
-class FaultSensorDescription:
-    key: str
-    translation_key: str
+@dataclass(frozen=True, kw_only=True)
+class PanamaxFaultDescription(BinarySensorEntityDescription):
     is_fault: Callable[[PanamaxState], bool]
 
 
-_FAULT_SENSORS: list[FaultSensorDescription] = [
-    FaultSensorDescription("power", "power", lambda s: not s.power_ok),
-    FaultSensorDescription("breaker", "breaker", lambda s: not s.breaker_ok),
-    FaultSensorDescription("wire_fault", "wire_fault", lambda s: not s.wire_fault_ok),
-    FaultSensorDescription("temperature", "temperature", lambda s: not s.temperature_ok),
-    FaultSensorDescription("avm", "avm", lambda s: not s.avm_ok),
-]
+FAULT_SENSORS: tuple[PanamaxFaultDescription, ...] = (
+    PanamaxFaultDescription(
+        key="power", translation_key="power", is_fault=lambda s: not s.power_ok
+    ),
+    PanamaxFaultDescription(
+        key="breaker", translation_key="breaker", is_fault=lambda s: not s.breaker_ok
+    ),
+    PanamaxFaultDescription(
+        key="wire_fault", translation_key="wire_fault", is_fault=lambda s: not s.wire_fault_ok
+    ),
+    PanamaxFaultDescription(
+        key="temperature", translation_key="temperature", is_fault=lambda s: not s.temperature_ok
+    ),
+    PanamaxFaultDescription(key="avm", translation_key="avm", is_fault=lambda s: not s.avm_ok),
+)
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    entry: PanamaxConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    coordinator: PanamaxCoordinator = entry.runtime_data
-    async_add_entities(
-        PanamaxFaultSensor(coordinator, entry, desc) for desc in _FAULT_SENSORS
-    )
+    coordinator = entry.runtime_data
+    async_add_entities(PanamaxFaultSensor(coordinator, desc) for desc in FAULT_SENSORS)
 
 
-class PanamaxFaultSensor(CoordinatorEntity[PanamaxCoordinator], BinarySensorEntity):
-    """Binary sensor: True when a fault is present, False when OK."""
+class PanamaxFaultSensor(PanamaxEntity, BinarySensorEntity):
+    """On when the PDU reports a fault."""
 
-    _attr_has_entity_name = True
+    entity_description: PanamaxFaultDescription
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(
-        self,
-        coordinator: PanamaxCoordinator,
-        entry: ConfigEntry,
-        desc: FaultSensorDescription,
+        self, coordinator: PanamaxCoordinator, description: PanamaxFaultDescription
     ) -> None:
-        super().__init__(coordinator)
-        self._desc = desc
-        self._attr_unique_id = f"{entry.entry_id}_fault_{desc.key}"
-        self._attr_translation_key = desc.translation_key
-        self._attr_device_info = panamax_device_info(entry)
+        super().__init__(coordinator, f"fault_{description.key}")
+        self.entity_description = description
 
     @property
     def is_on(self) -> bool:
-        return self._desc.is_fault(self.coordinator.data)
+        return self.entity_description.is_fault(self.coordinator.data)

@@ -1,0 +1,69 @@
+{
+  "_source": "Replies recorded from a Panamax M4320-PRO (BlueBOLT card firmware 1.3.6, controller firmware 1.010) over Telnet on 2026-12-06. Telnet replies carry no MAC, serial number or address.",
+  "?ID": [
+    "$PANAMAX",
+    "$M4320-PRO",
+    "$FIRMWARE: 1.010"
+  ],
+  "?OUTLETSTAT": [
+    "$OUTLET1 = ON",
+    "$OUTLET2 = ON",
+    "$OUTLET3 = ON",
+    "$OUTLET4 = ON",
+    "$OUTLET5 = ON",
+    "$OUTLET6 = ON",
+    "$OUTLET7 = ON",
+    "$OUTLET8 = ON"
+  ],
+  "?VOLTAGE": [
+    "$VOLTAGE = 123"
+  ],
+  "?CURRENT": [
+    "$CURRENT = 12"
+  ],
+  "?FAULTSTAT": [
+    "$PWR = OK",
+    "$BREAKER = OK",
+    "$WIRE FAULT = OK",
+    "$TEMPERATURE = OK",
+    "$AVM = OK"
+  ],
+  "?TRIGSTAT": [
+    "$TRIGIN = ON",
+    "$GREEN MODE = OFF"
+  ],
+  "?POWERSTAT": [
+    "$PWR = NORMAL"
+  ],
+  "!SET_FEEDBACK ON": [
+    "$FEEDBACK=ON"
+  ],
+  "?LIST_CONFIG": [
+    "$TRIGGER FOR OUTLET1 = BUTTON_1",
+    "$TRIGGER FOR OUTLET1 = BUTTON_GREEN",
+    "$TRIGGER FOR OUTLET2 = BUTTON_2",
+    "$TRIGGER FOR OUTLET2 = BUTTON_GREEN",
+    "$TRIGGER FOR OUTLET3 = BUTTON_GREEN",
+    "$TRIGGER FOR OUTLET4 = BUTTON_GREEN",
+    "$TRIGGER FOR OUTLET5 = BUTTON_GREEN",
+    "$TRIGGER FOR OUTLET6 = BUTTON_GREEN",
+    "$TRIGGER FOR OUTLET7 = BUTTON_GREEN",
+    "$TRIGGER FOR OUTLET7 = TRIGIN",
+    "$TRIGGER FOR OUTLET8 = BUTTON_GREEN",
+    "$TRIGGER FOR OUTLET8 = TRIGIN",
+    "$DELAY FOR OUTLET1 = 1, 15",
+    "$DELAY FOR OUTLET2 = 2, 14",
+    "$DELAY FOR OUTLET3 = 3, 13",
+    "$DELAY FOR OUTLET4 = 4, 12",
+    "$DELAY FOR OUTLET5 = 5, 11",
+    "$DELAY FOR OUTLET6 = 6, 10",
+    "$DELAY FOR OUTLET7 = 7, 6",
+    "$DELAY FOR OUTLET8 = 12, 1",
+    "$FEEDBACK=ON",
+    "$LINEFEED=ON",
+    "$PROFILE = CUSTOM",
+    "$REBOOT_DELAY1 = 30",
+    "$REBOOT_DELAY2 = 30",
+    "$PWR = NORMAL"
+  ]
+}

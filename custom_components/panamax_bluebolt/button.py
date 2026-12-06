@@ -1,78 +1,53 @@
 """Button platform for Panamax bulk and cycle controls."""
+
 from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import NUM_OUTLETS
-from .coordinator import PanamaxCoordinator
-from .helpers import panamax_device_info
+from .const import CYCLE_OFF_SECONDS, NUM_OUTLETS
+from .coordinator import PanamaxConfigEntry, PanamaxCoordinator
+from .helpers import PanamaxEntity
+
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    entry: PanamaxConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    coordinator: PanamaxCoordinator = entry.runtime_data
+    coordinator = entry.runtime_data
     entities: list[ButtonEntity] = [
-        PanamaxAllOnButton(coordinator, entry),
-        PanamaxAllOffButton(coordinator, entry),
+        PanamaxCommandButton(coordinator, "all_on", "!ALL_ON"),
+        PanamaxCommandButton(coordinator, "all_off", "!ALL_OFF"),
     ]
-    entities.extend(
-        PanamaxCycleButton(coordinator, entry, n) for n in range(1, NUM_OUTLETS + 1)
-    )
+    entities.extend(PanamaxCycleButton(coordinator, n) for n in range(1, NUM_OUTLETS + 1))
     async_add_entities(entities)
 
 
-class PanamaxAllOnButton(CoordinatorEntity[PanamaxCoordinator], ButtonEntity):
-    """Button to turn all outlets on simultaneously."""
+class PanamaxCommandButton(PanamaxEntity, ButtonEntity):
+    """Sends one fixed command, e.g. !ALL_ON."""
 
-    _attr_has_entity_name = True
-    _attr_translation_key = "all_on"
-
-    def __init__(self, coordinator: PanamaxCoordinator, entry: ConfigEntry) -> None:
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_all_on"
-        self._attr_device_info = panamax_device_info(entry)
+    def __init__(self, coordinator: PanamaxCoordinator, key: str, command: str) -> None:
+        super().__init__(coordinator, key)
+        self._attr_translation_key = key
+        self._command = command
 
     async def async_press(self) -> None:
-        await self.coordinator.send_command("!ALL_ON")
+        await self.coordinator.async_send_command(self._command)
 
 
-class PanamaxAllOffButton(CoordinatorEntity[PanamaxCoordinator], ButtonEntity):
-    """Button to turn all outlets off simultaneously."""
+class PanamaxCycleButton(PanamaxEntity, ButtonEntity):
+    """Turns one outlet off for CYCLE_OFF_SECONDS, then back on."""
 
-    _attr_has_entity_name = True
-    _attr_translation_key = "all_off"
-
-    def __init__(self, coordinator: PanamaxCoordinator, entry: ConfigEntry) -> None:
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_all_off"
-        self._attr_device_info = panamax_device_info(entry)
-
-    async def async_press(self) -> None:
-        await self.coordinator.send_command("!ALL_OFF")
-
-
-class PanamaxCycleButton(CoordinatorEntity[PanamaxCoordinator], ButtonEntity):
-    """Button to power-cycle one outlet using its configured off-duration."""
-
-    _attr_has_entity_name = True
     _attr_translation_key = "cycle_outlet"
 
-    def __init__(
-        self, coordinator: PanamaxCoordinator, entry: ConfigEntry, outlet: int
-    ) -> None:
-        super().__init__(coordinator)
+    def __init__(self, coordinator: PanamaxCoordinator, outlet: int) -> None:
+        super().__init__(coordinator, f"cycle_{outlet}")
         self._outlet = outlet
-        self._attr_unique_id = f"{entry.entry_id}_cycle_{outlet}"
-        self._attr_name = f"Cycle Outlet {outlet}"
-        self._attr_device_info = panamax_device_info(entry)
+        self._attr_translation_placeholders = {"outlet": str(outlet)}
 
     async def async_press(self) -> None:
-        delay = self.coordinator.data.reboot_delays.get(self._outlet, 30)
-        await self.coordinator.send_command(f"#CYCLE {self._outlet}:{delay}")
+        await self.coordinator.async_send_command(f"#CYCLE {self._outlet}:{CYCLE_OFF_SECONDS}")
