@@ -1,9 +1,19 @@
 {
   "domain": "panamax_bluebolt",
   "name": "Panamax BlueBOLT",
-  "codeowners": ["@bhamiltoncx"],
+  "categories": [
+    "plugs_switches",
+    "energy.meters_monitoring"
+  ],
+  "codeowners": [
+    "@bhamiltoncx"
+  ],
   "config_flow": true,
-  "dhcp": [{ "macaddress": "1065A3*" }],
+  "dhcp": [
+    {
+      "macaddress": "1065A3*"
+    }
+  ],
   "documentation": "https://github.com/bhamiltoncx/ha-panamax-bluebolt",
   "integration_type": "device",
   "iot_class": "local_push",
