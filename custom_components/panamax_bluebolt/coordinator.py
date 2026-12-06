@@ -21,7 +21,7 @@ _LOGGER = logging.getLogger(__name__)
 
 _RECONNECT_INITIAL = 5
 _RECONNECT_MAX = 300
-_POWER_POLL_INTERVAL = 3600
+_POWER_POLL_INTERVAL = 240  # device closes idle connections after ~300s
 
 
 class _DeviceLog(logging.LoggerAdapter):
@@ -107,6 +107,8 @@ class PanamaxCoordinator(DataUpdateCoordinator[PanamaxState]):
 
         The device doesn't push these automatically; responses arrive as normal
         feedback lines and are handled by _run_listener via apply_feedback_line.
+        Polling also serves as a keepalive — the device closes idle connections
+        after ~300s, so we poll every _POWER_POLL_INTERVAL seconds.
         """
         while True:
             try:

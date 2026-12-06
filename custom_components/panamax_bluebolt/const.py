@@ -78,7 +78,7 @@ def parse_fault_status(raw: str) -> dict[str, bool]:
             if line.upper().startswith(proto_key):
                 try:
                     val = line.split("=", 1)[1].strip().upper()
-                    result[field] = val == "OK"
+                    result[field] = val in ("OK", "NORMAL")
                 except IndexError:
                     pass
     return result
@@ -175,6 +175,6 @@ def apply_feedback_line(state: PanamaxState, line: str) -> PanamaxState | None:
 
     for proto_key, field in _FAULT_KEY_MAP.items():
         if key_upper == proto_key:
-            return _dc_replace(state, **{field: value.upper() == "OK"})
+            return _dc_replace(state, **{field: value.upper() in ("OK", "NORMAL")})
 
     return None
